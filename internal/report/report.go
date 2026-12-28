@@ -1,12 +1,9 @@
-// Package report holds the results of a run and prints them.
+// Package report holds the results of check and run, and prints them.
 package report
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
-	"strconv"
-	"text/tabwriter"
 	"time"
 
 	"github.com/fcolak/blip/internal/spec"
@@ -48,62 +45,15 @@ type File struct {
 	Results  []Result  `json:"results"`
 }
 
-// WriteJSON writes f, indented.
-func WriteJSON(w io.Writer, f File) error {
+// WriteJSON writes a File or a Check, indented.
+func WriteJSON(w io.Writer, v any) error {
 	e := json.NewEncoder(w)
 	e.SetIndent("", "  ")
-	return e.Encode(f)
+	return e.Encode(v)
 }
 
 // MS converts a duration for the JSON file.
 func MS(d time.Duration) *float64 {
 	v := float64(d) / float64(time.Millisecond)
 	return &v
-}
-
-// Table prints the results of one failure, one line per test.
-func Table(w io.Writer, n, total int, f spec.Failure, results []Result) {
-	part := "on link"
-	if f.Node != "" {
-		part = "on node"
-	}
-	fmt.Fprintf(w, "[%d/%d] %s\n", n, total, f)
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(tw, "  \t%s\taffected\tfailover\trecovery\n", part)
-	for _, r := range results {
-		on, affected := 0, 0
-		for _, fl := range r.Flows {
-			if fl.OnFailedPart {
-				on++
-			}
-			if fl.Lost > 0 {
-				affected++
-			}
-		}
-		fmt.Fprintf(tw, "  %s\t%d/%d\t", r.Test, on, len(r.Flows))
-		if r.Status == Inconclusive {
-			fmt.Fprint(tw, "-\tinconclusive\t-\n")
-			continue
-		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\n", affected,
-			worst(r.Flows, func(f Flow) *float64 { return f.FailoverMS }),
-			worst(r.Flows, func(f Flow) *float64 { return f.RecoveryMS }))
-	}
-	tw.Flush()
-	fmt.Fprintln(w)
-}
-
-func worst(flows []Flow, get func(Flow) *float64) string {
-	m := 0.0
-	for _, f := range flows {
-		v := get(f)
-		if v == nil {
-			return "not recovered"
-		}
-		m = max(m, *v)
-	}
-	if m == 0 {
-		return "no loss"
-	}
-	return strconv.FormatFloat(m, 'f', -1, 64) + " ms"
 }

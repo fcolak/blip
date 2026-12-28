@@ -81,3 +81,17 @@ func TestStateFileIsNeverReplaced(t *testing.T) {
 		t.Errorf("second save: %v", err)
 	}
 }
+
+func TestPath(t *testing.T) {
+	k := func(a, b string) Link { return Link{End{Node: a}, End{Node: b}} }
+	up := []Link{k("leaf2", "spine1"), k("h2", "leaf2"), k("leaf1", "spine1"), k("h1", "leaf1")}
+	if got := strings.Join(Path(up, "h1", "h2"), " "); got != "h1 leaf1 spine1 leaf2 h2" {
+		t.Errorf("got %q", got)
+	}
+	if Path(up[1:], "h1", "h2") != nil {
+		t.Error("path with a missing link accepted")
+	}
+	if Path(append(up, k("leaf1", "spine2")), "h1", "h2") != nil {
+		t.Error("extra link ignored")
+	}
+}

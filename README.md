@@ -21,11 +21,49 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o blip .
 
 ## Use
 
-See which flows use each link. This breaks nothing:
+The examples use a lab with two leaves and two spines. Traffic between the hosts can take either spine:
+
+```
+              spine1
+            /        \
+host1 - leaf1        leaf2 - host2
+            \        /
+              spine2
+```
+
+### 1. See what is worth breaking
+
+`blip check` breaks nothing. It shows the paths between two hosts, and what you can break on them:
 
 ```bash
 sudo ./blip check -t evpn.clab.yml --from host1 --to host2
 ```
+
+```
+Test host1-host2: host1 (192.168.100.1) to host2 (192.168.100.2)
+  The hosts reach each other, and no packets were lost.
+
+  Paths taken by the 16 flows (like separate connections, each with its own source port):
+    8 flows   host1 > leaf1 > spine1 > leaf2 > host2
+    8 flows   host1 > leaf1 > spine2 > leaf2 > host2
+
+  What you can break with "blip run", and how many flows it hits:
+    --fail-link leaf1:e1-49   link leaf1 - spine1   8 of 16 flows
+    --fail-link leaf1:e1-50   link leaf1 - spine2   8 of 16 flows
+    --fail-link leaf2:e1-49   link leaf2 - spine1   8 of 16 flows
+    --fail-link leaf2:e1-50   link leaf2 - spine2   8 of 16 flows
+    --reboot spine1           node spine1           8 of 16 flows
+    --reboot spine2           node spine2           8 of 16 flows
+```
+
+How to read it:
+
+- **Flows.** `blip` sends 16 streams of small packets, like 16 separate connections. Routers with several equal paths (ECMP) put each flow on one of them, so many flows show all paths.
+- **Paths taken.** Here the routers split the flows evenly: 8 go through spine1 and 8 through spine2. If all flows take one path, the routers do not balance on UDP ports, or there is only one path.
+- **What you can break.** Each line is an option for `blip run`. "8 of 16 flows" means that breaking it should hit those 8 flows, which then have to move to the other spine. The other 8 should not notice.
+- **What is left out.** Links that no flow uses, because breaking them shows nothing. Also the links of the test hosts, such as host1 to leaf1: all traffic needs them and there is no second path, so there is no failover to measure.
+
+### 2. Break it and measure
 
 Silently drop all packets on a link:
 
@@ -33,27 +71,79 @@ Silently drop all packets on a link:
 sudo ./blip run -t evpn.clab.yml --from host1 --to host2 --fail-link leaf1:e1-49
 ```
 
-Reboot a spine:
+Or reboot a spine:
 
 ```bash
 sudo ./blip run -t evpn.clab.yml --from host1 --to host2 --reboot spine1
 ```
 
-Test several services and failures, listed in a file such as [examples/tests.yml](examples/tests.yml):
+A run can take a few minutes. `blip` says what it is doing, then prints the result. This one is for a test named l2:
+
+```
+Result: all packets dropped on link leaf1:e1-49 - spine1:e1-1
+
+  Test l2
+    Before          8 of 16 flows used this link
+    Link broken     8 flows lost traffic, the longest outage was 79.32 s
+    Link restored   no traffic lost
+```
+
+How to read it:
+
+- **Before:** how many flows used the link when everything still worked. Only these should be hit.
+- **Link broken:** how many flows lost traffic, and how long the worst one was down until the routers moved it to another path. This is the failover time. Here BFD was off, so the routers noticed only when the BGP hold timer ran out.
+- **Link restored:** traffic lost when the link came back and flows moved again. "No traffic lost" is the best result.
+
+For a reboot the lines say "Node stopped" and "Node started":
+
+```
+Result: node spine1 rebooted
+
+  Test l2
+    Before         8 of 16 flows used this node
+    Node stopped   no traffic lost
+    Node started   no traffic lost
+```
+
+This is much faster, because a stopping node takes its links down and the leaves notice at once. Traffic moved before a single packet was lost; other runs in the same lab lost up to 40 ms. A silent failure gives no such sign.
+
+Other results you may see:
+
+| Output | Meaning |
+|---|---|
+| `N flows did not recover within 3m20s` | Traffic did not return in time. There is no outage time, because the end was never seen |
+| `Inconclusive: none of the 16 flows used this link` | Nothing was measured. Pick a link that `blip check` lists |
+| `N of them did not use this link` | The failure also hit flows on other paths, which is worth a closer look |
+
+A reboot loses router configuration that was not saved. On SR Linux, run `save startup` first.
+
+### Several tests at once
+
+List services and failures in a file, such as [examples/tests.yml](examples/tests.yml). Failures run one after another, and all tests are measured during each:
 
 ```bash
 sudo ./blip run -t evpn.clab.yml -f tests.yml
 ```
 
-A reboot loses router configuration that was not saved. On SR Linux, run `save startup` first.
+### JSON
+
+`--output-format json` prints JSON instead of text, for `check` and `run`. Progress messages go to stderr, so the output can be piped:
+
+```bash
+sudo ./blip check -t evpn.clab.yml --from host1 --to host2 --output-format json | jq '.tests[].can_break'
+```
+
+`blip run` also always writes a results file with the times of each flow.
+
+### Options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--flows` | 16 | Flows per test. They differ only in source port, so routers must hash on ports |
-| `--interval` | 20ms | Time between probes in one flow. This is also the accuracy |
-| `--timeout` | 200s | Longest wait for traffic to return |
-| `-o` | `blip-results.json` | Results file, with details for each flow |
-| `--json` | off | Print JSON instead of the table |
+| `--flows` | 16 | Flows per test. They differ only in source port, so routers must balance on ports |
+| `--interval` | 20ms | Time between packets in one flow. This is also the accuracy |
+| `--output-format` | text | `text` or `json` |
+| `--timeout` | 200s | `run` only: longest wait for traffic to return |
+| `-o` | `blip-results.json` | `run` only: results file, with details for each flow |
 
 | Exit code | Meaning |
 |---|---|

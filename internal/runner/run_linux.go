@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/fcolak/blip/internal/lab"
@@ -36,6 +36,7 @@ const (
 // target is the part under test: a link, or a node with all its links.
 type target struct {
 	failure spec.Failure
+	what    string // for people, such as "node spine1"
 	change  *lab.Change
 	watch   []lab.End // one end of each link of the part, outside a rebooted node
 }
@@ -53,7 +54,7 @@ func (c Config) resolveAll(ctx context.Context) ([]lab.Pair, error) {
 }
 
 // target checks a failure against the lab, before anything is broken.
-func (c Config) target(ctx context.Context, f spec.Failure, pairs []lab.Pair) (target, error) {
+func (c Config) target(f spec.Failure, pairs []lab.Pair) (target, error) {
 	t := target{failure: f}
 	hosts := map[string]bool{}
 	for _, p := range pairs {
@@ -71,8 +72,9 @@ func (c Config) target(ctx context.Context, f spec.Failure, pairs []lab.Pair) (t
 			}
 		}
 		t.watch = []lab.End{k.A}
+		t.what = "link " + k.String()
 		t.change = c.Lab.DropLink(k)
-		return t, t.change.Check(ctx)
+		return t, nil
 	}
 	n, ok := c.Lab.Nodes[f.Node]
 	if !ok {
@@ -98,6 +100,7 @@ func (c Config) target(ctx context.Context, f spec.Failure, pairs []lab.Pair) (t
 		}
 		t.watch = append(t.watch, far)
 	}
+	t.what = "node " + n.Name
 	t.change = c.Lab.StopNode(n)
 	return t, nil
 }
@@ -106,26 +109,29 @@ func (c Config) logf(format string, a ...any) { fmt.Fprintf(c.Log, format+"\n", 
 
 // Run tests every failure in turn and calls each after every one. On an error
 // or Ctrl+C the lab is restored before Run returns.
-func Run(ctx context.Context, c Config, each func(i int, f spec.Failure, r []report.Result), warn func(string)) error {
+func Run(ctx context.Context, c Config, each func(report.Outcome), warn func(string)) error {
 	pairs, err := c.resolveAll(ctx)
 	if err != nil {
 		return err
 	}
 	var targets []target
 	for _, f := range c.Spec.Fail { // find mistakes before breaking anything
-		t, err := c.target(ctx, f, pairs)
+		t, err := c.target(f, pairs)
 		if err != nil {
+			return err
+		}
+		if err := t.change.Check(ctx); err != nil {
 			return err
 		}
 		targets = append(targets, t)
 	}
 	for i, t := range targets {
-		c.logf("[%d/%d] %s", i+1, len(targets), t.failure)
+		c.logf("Failure %d of %d: %s", i+1, len(targets), t.what)
 		r, err := c.runOne(ctx, t, pairs, warn)
 		if err != nil {
 			return fmt.Errorf("%s: %w", t.failure, err)
 		}
-		each(i, t.failure, r)
+		each(report.Outcome{What: t.what, Failure: t.failure, Timeout: c.Timeout, Results: r})
 	}
 	return nil
 }
@@ -143,7 +149,7 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 	var used []*stream
 	for _, st := range streams {
 		n := st.crossing()
-		c.logf("  %s: %d of %d flows use the %s", st.pair.Test.Name, n, c.Flows, part(t.failure))
+		c.logf("     test %s: %d of %d flows use this %s", st.pair.Test.Name, n, c.Flows, part(t.failure))
 		if n > 0 {
 			used = append(used, st)
 		}
@@ -169,11 +175,15 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 	}
 	defer func() {
 		if !undone {
-			c.logf("  restoring the lab")
+			c.logf("  stopping early, restoring the lab")
 			err = errors.Join(err, undo())
 		}
 	}()
-	c.logf("  breaking it, then waiting until all flows are loss-free for %s", stable)
+	breaking, restoring := "dropping all packets on the link", "removing the packet drop"
+	if t.failure.Node != "" {
+		breaking, restoring = "stopping the node", "starting the node"
+	}
+	c.logf("  2. %s, then waiting for traffic to flow again (at most %s)", breaking, c.Timeout)
 	failStart := probe.Now()
 	if err := t.change.Apply(context.WithoutCancel(ctx)); err != nil {
 		return nil, err
@@ -199,7 +209,7 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 	}
 	failBack := s.recovered(streams, back)
 
-	c.logf("  restoring it, then waiting until probes use it again and are loss-free for %s", stable)
+	c.logf("  3. %s, then waiting for traffic to use the %s again (at most %s)", restoring, part(t.failure), c.Timeout)
 	restoreStart := probe.Now()
 	if err := undo(); err != nil {
 		return nil, err
@@ -323,15 +333,17 @@ func (s *session) prepare(ctx context.Context, pairs []lab.Pair, retry bool) ([]
 			break
 		}
 		if attempt == 0 {
-			s.cfg.logf("  checking the baseline")
+			if retry {
+				s.cfg.logf("  1. sending %d flows per test, to check for loss and see which flows use it", s.cfg.Flows)
+			}
 		} else {
-			s.cfg.logf("  no flow uses it in some tests, trying other source ports")
+			s.cfg.logf("     no flow of some tests uses it, trying other source ports")
 		}
 		if err := s.waitUntil(ctx, measureEnd+int64(settle)); err != nil {
 			return nil, err
 		}
 		if err := s.checkBaseline(streams, measureEnd); err != nil {
-			return streams, err
+			return streams, err // complete, so that check can still show the paths
 		}
 		if !retry {
 			break
@@ -345,7 +357,9 @@ func (s *session) checkBaseline(streams []*stream, end int64) error {
 	defer s.mu.Unlock()
 	var bad []string
 	for _, st := range streams {
-		if n, flows := st.lost(end-int64(baseline), end); n > 0 {
+		n, flows := st.lost(end-int64(baseline), end)
+		st.baseLost = n
+		if n > 0 {
 			total := s.cfg.Flows * int(baseline/s.cfg.Interval)
 			bad = append(bad, fmt.Sprintf("%s lost %d of about %d probes on %d of %d flows",
 				st.pair.Test.Name, n, total, flows, s.cfg.Flows))
@@ -358,21 +372,13 @@ func (s *session) checkBaseline(streams []*stream, end int64) error {
 		"or use a longer --interval than %s", strings.Join(bad, "; "), s.cfg.Interval)
 }
 
-// Check shows the endpoints and which links each flow uses. It breaks nothing.
-func Check(ctx context.Context, c Config, w io.Writer) error {
+// Check finds the path of every flow and what can be broken on it. It breaks
+// nothing. When packets are lost, it returns both a result and an error.
+func Check(ctx context.Context, c Config) (*report.Check, error) {
 	pairs, err := c.resolveAll(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	fmt.Fprintf(w, "lab %s\n\n", c.Lab.Name)
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprint(tw, "  test\tfrom\tto\n")
-	for _, p := range pairs {
-		fmt.Fprintf(tw, "  %s\t%s:%s %s\t%s:%s %s\n", p.Test.Name, p.SrcNode, p.SrcIface, p.SrcIP, p.DstNode, p.DstIface, p.DstIP)
-	}
-	tw.Flush()
-	fmt.Fprintln(w)
-
 	var links []lab.Link
 	var ends []lab.End
 	for _, k := range c.Lab.Links {
@@ -386,35 +392,67 @@ func Check(ctx context.Context, c Config, w io.Writer) error {
 		}
 		links = append(links, k)
 	}
+	c.logf("Checking lab %s: sending %d flows per test for %s and watching every link. Nothing will be broken.",
+		c.Lab.Name, c.Flows, warmUp+baseline)
 	s := newSession(c)
 	defer s.close()
 	if err := s.capture(ctx, ends); err != nil {
-		return err
+		return nil, err
 	}
 	streams, baseErr := s.prepare(ctx, pairs, false)
-	if baseErr != nil && (len(streams) == 0 || errors.Is(baseErr, errInterrupted)) {
-		return baseErr
+	if streams == nil {
+		return nil, baseErr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fmt.Fprint(tw, "  link")
+	out := &report.Check{Lab: c.Lab.Name}
 	for _, st := range streams {
-		fmt.Fprintf(tw, "\t%s", st.pair.Test.Name)
-	}
-	fmt.Fprintln(tw)
-	for i, k := range links {
-		fmt.Fprintf(tw, "  %s", k)
-		for _, st := range streams {
-			n := 0
-			for _, seen := range st.links {
-				if seen[i] {
-					n++
+		p := st.pair
+		t := report.CheckedTest{
+			Name:       p.Test.Name,
+			From:       report.Host{Node: p.SrcNode, Iface: p.SrcIface, IP: p.SrcIP},
+			To:         report.Host{Node: p.DstNode, Iface: p.DstIface, IP: p.DstIP},
+			LostProbes: st.baseLost,
+		}
+		onLink := make([]int, len(links))
+		onNode := map[string]int{}
+		var nodes []string
+		for i, seen := range st.links {
+			var used []lab.Link
+			nodesSeen := map[string]bool{}
+			for j, k := range links {
+				if !seen[j] {
+					continue
+				}
+				used = append(used, k)
+				onLink[j]++
+				for _, n := range []string{k.A.Node, k.B.Node} {
+					if nodesSeen[n] {
+						continue
+					}
+					nodesSeen[n] = true
+					if onNode[n] == 0 {
+						nodes = append(nodes, n)
+					}
+					onNode[n]++
 				}
 			}
-			fmt.Fprintf(tw, "\t%d/%d", n, c.Flows)
+			t.Flows = append(t.Flows, report.FlowPath{ID: i + 1, SrcPort: st.basePort + i, Path: lab.Path(used, p.SrcNode, p.DstNode)})
 		}
-		fmt.Fprintln(tw)
+		for j, k := range links {
+			f := spec.Failure{Link: k.A.String(), Mode: spec.Silent}
+			if _, err := c.target(f, pairs); err == nil && onLink[j] > 0 {
+				t.Options = append(t.Options, report.Option{Failure: f, Between: k.A.Node + " - " + k.B.Node, Flows: onLink[j]})
+			}
+		}
+		slices.Sort(nodes)
+		for _, n := range nodes {
+			f := spec.Failure{Node: n, Mode: spec.Reboot}
+			if _, err := c.target(f, pairs); err == nil {
+				t.Options = append(t.Options, report.Option{Failure: f, Flows: onNode[n]})
+			}
+		}
+		out.Tests = append(out.Tests, t)
 	}
-	tw.Flush()
-	return baseErr
+	return out, baseErr
 }

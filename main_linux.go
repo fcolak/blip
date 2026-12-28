@@ -24,7 +24,7 @@ const version = "0.1.0-dev"
 
 const usage = `blip measures failover time in a containerlab topology.
 
-  blip check   show endpoints and which flows use each link; breaks nothing
+  blip check   show the paths of the flows and what you can break; breaks nothing
   blip run     break links or reboot nodes and measure the outage
   blip clean   restore the lab after a run was killed
   blip version
@@ -100,10 +100,10 @@ func test(cmd string, args []string) (int, error) {
 	from := fs.String("from", "", "source `host` or host:interface")
 	to := fs.String("to", "", "destination `host` or host:interface")
 	flows := fs.Int("flows", 16, "flows per test; they differ only in source port")
+	format := fs.String("output-format", "text", "`format` of the output: text or json")
 	interval := fs.Duration("interval", 20*time.Millisecond, "time between probes in one flow")
 	var timeout time.Duration
 	var out string
-	var asJSON bool
 	if cmd == "run" {
 		fs.Func("fail-link", "silently drop all packets on the link at `node:interface` (repeatable)", func(v string) error {
 			s.Fail = append(s.Fail, spec.Failure{Link: v})
@@ -115,7 +115,6 @@ func test(cmd string, args []string) (int, error) {
 		})
 		fs.DurationVar(&timeout, "timeout", 200*time.Second, "longest wait for traffic to return")
 		fs.StringVar(&out, "o", "blip-results.json", "results `file`")
-		fs.BoolVar(&asJSON, "json", false, "print JSON instead of the table")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -123,6 +122,7 @@ func test(cmd string, args []string) (int, error) {
 		}
 		return exitError, nil // the flag package printed it
 	}
+	asJSON := *format == "json"
 	quick := *from != "" || *to != "" || len(s.Fail) > 0
 	switch {
 	case fs.NArg() > 0:
@@ -131,6 +131,8 @@ func test(cmd string, args []string) (int, error) {
 		return 0, errors.New("name the topology file with -t")
 	case *file != "" && quick:
 		return 0, errors.New("use either -f, or --from and --to with the failures")
+	case *format != "text" && *format != "json":
+		return 0, fmt.Errorf("--output-format must be text or json, not %q", *format)
 	case *flows < 1 || *flows > 4000:
 		return 0, errors.New("--flows must be between 1 and 4000")
 	case *interval < time.Millisecond || *interval > time.Second:
@@ -175,28 +177,40 @@ func test(cmd string, args []string) (int, error) {
 	}
 	cfg := runner.Config{Lab: l, Spec: s, Flows: *flows, Interval: *interval, Timeout: timeout, Log: os.Stderr}
 	if cmd == "check" {
-		return 0, runner.Check(ctx, cfg, os.Stdout)
+		c, err := runner.Check(ctx, cfg)
+		if c != nil {
+			c.Version = version
+			if asJSON {
+				err = errors.Join(err, report.WriteJSON(os.Stdout, c))
+			} else {
+				report.CheckText(os.Stdout, *c)
+			}
+		}
+		return 0, err
 	}
 
 	code := 0
 	res := report.File{Version: version, Lab: l.Name, Started: time.Now()}
-	err = runner.Run(ctx, cfg, func(i int, f spec.Failure, r []report.Result) {
-		res.Results = append(res.Results, r...)
-		for _, one := range r {
+	err = runner.Run(ctx, cfg, func(o report.Outcome) {
+		res.Results = append(res.Results, o.Results...)
+		for _, one := range o.Results {
 			if one.Status == report.Inconclusive {
 				code = exitInconclusive
 			}
 		}
 		if !asJSON {
-			fmt.Println()
-			report.Table(os.Stdout, i+1, len(s.Fail), f, r)
+			report.RunText(os.Stdout, o)
 		}
 	}, func(w string) {
 		res.Warnings = append(res.Warnings, w)
 		fmt.Fprintln(os.Stderr, "warning:", w)
 	})
 	if len(res.Results) > 0 { // also keeps finished tests when a later one fails
-		err = errors.Join(err, save(out, res))
+		if serr := save(out, res); serr != nil {
+			err = errors.Join(err, serr)
+		} else {
+			fmt.Fprintf(os.Stderr, "Details for each flow are in %s\n", out)
+		}
 		if asJSON {
 			err = errors.Join(err, report.WriteJSON(os.Stdout, res))
 		}

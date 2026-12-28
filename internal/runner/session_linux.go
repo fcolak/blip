@@ -34,6 +34,7 @@ type stream struct {
 	run      uint32
 	basePort int
 	start    int64 // when probe 0 is due
+	baseLost int   // probes lost before anything was broken
 	late     int64 // how far the sender fell behind at worst
 	flows    []*measure.Flow
 	links    []map[int]bool // per flow: captured links it was seen on
@@ -152,7 +153,7 @@ func (s *session) capture(ctx context.Context, ends []lab.End) error {
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if st := s.streams[r.Run]; st != nil && int(r.Flow) < len(st.flows) {
+			if st := s.streams[r.Run]; st != nil && int(r.Flow) < len(st.flows) && st.warm(r.Time) {
 				st.flows[r.Flow].MarkCrossed(r.Time)
 				st.links[r.Flow][idx[r.Iface]] = true
 			}
@@ -273,6 +274,10 @@ func (s *session) waitUntil(ctx context.Context, t int64) error {
 }
 
 var errInterrupted = errors.New("interrupted")
+
+// warm tells whether the warm-up was over at time t. Before that, switches may
+// flood packets to links that are not on the path.
+func (st *stream) warm(t int64) bool { return st.start != 0 && t >= st.start+int64(warmUp) }
 
 func (st *stream) lost(from, to int64) (probes, flows int) {
 	for _, f := range st.flows {

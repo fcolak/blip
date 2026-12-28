@@ -191,6 +191,29 @@ func (l *Lab) LinksOf(node string) []Link {
 	return out
 }
 
+// Path puts the links that a flow used in order, from one node to another. It
+// returns nil when they do not form exactly one path.
+func Path(used []Link, from, to string) []string {
+	path := []string{from}
+	used = slices.Clone(used)
+	for at := from; at != to; {
+		next := slices.IndexFunc(used, func(k Link) bool { return k.Has(at) })
+		if next < 0 {
+			return nil
+		}
+		k := used[next]
+		used = slices.Delete(used, next, next+1)
+		if at = k.A.Node; at == path[len(path)-1] {
+			at = k.B.Node
+		}
+		path = append(path, at)
+	}
+	if len(used) > 0 {
+		return nil
+	}
+	return path
+}
+
 // PID returns the main process of a running container.
 func PID(ctx context.Context, container string) (int, error) {
 	out, err := output(ctx, "docker", "inspect", "-f", "{{.State.Pid}}", container)
