@@ -1,0 +1,6 @@
+tests:
+  - {name: l2, from: "host1:eth1", to: "host2:eth1"}
+  - {name: l3, from: "host3:eth1", to: "host4:eth1"}
+fail:
+  - {link: "leaf1:e1-49", mode: silent}
+  - {node: "spine1", mode: reboot}
