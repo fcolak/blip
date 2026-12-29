@@ -31,6 +31,7 @@ type Flow struct {
 type Result struct {
 	Failure    spec.Failure `json:"failure"`
 	Test       string       `json:"test"`
+	Run        int          `json:"run"` // counts from 1 when a failure is repeated
 	Status     string       `json:"status"`
 	IntervalMS float64      `json:"interval_ms"`
 	Flows      []Flow       `json:"flows"`
@@ -42,6 +43,7 @@ type File struct {
 	Lab      string    `json:"lab"`
 	Started  time.Time `json:"started"`
 	Warnings []string  `json:"warnings,omitempty"`
+	Summary  []Summary `json:"summary"`
 	Results  []Result  `json:"results"`
 }
 

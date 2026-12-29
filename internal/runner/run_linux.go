@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ type Config struct {
 	Flows    int
 	Interval time.Duration
 	Timeout  time.Duration
+	Repeat   int       // how often to test each failure
 	Log      io.Writer // progress and warnings
 }
 
@@ -31,6 +33,12 @@ const (
 	stable       = 5 * time.Second // loss-free time that counts as recovered
 	portAttempts = 3
 	undoTimeout  = 5 * time.Minute
+
+	// Routers send BGP keepalives every 30 s by default and detect a silent
+	// failure a fixed time after the last one. Repeated runs follow each other
+	// in a regular rhythm, so without a varying delay they would all break the
+	// link at the same point of that cycle and give misleadingly similar results.
+	timerCycle = 30 * time.Second
 )
 
 // target is the part under test: a link, or a node with all its links.
@@ -105,11 +113,32 @@ func (c Config) target(f spec.Failure, pairs []lab.Pair) (target, error) {
 	return t, nil
 }
 
+// stepf logs the steps of a run, unless there are many runs.
+func (c Config) stepf(format string, a ...any) {
+	if c.Repeat <= 1 {
+		c.logf(format, a...)
+	}
+}
+
+// delays returns how long each run waits before it breaks something. They
+// cover the timer cycle evenly, in random order.
+func delays(n int, r *rand.Rand) []time.Duration {
+	out := make([]time.Duration, n)
+	if n <= 1 {
+		return out
+	}
+	for i, slot := range r.Perm(n) {
+		out[i] = time.Duration((float64(slot) + r.Float64()) / float64(n) * float64(timerCycle))
+	}
+	return out
+}
+
 func (c Config) logf(format string, a ...any) { fmt.Fprintf(c.Log, format+"\n", a...) }
 
-// Run tests every failure in turn and calls each after every one. On an error
-// or Ctrl+C the lab is restored before Run returns.
-func Run(ctx context.Context, c Config, each func(report.Outcome), warn func(string)) error {
+// Run tests every failure in turn, c.Repeat times each. It calls done once per
+// failure with the results of all its runs. On an error or Ctrl+C the lab is
+// restored, and done still gets the runs that were finished.
+func Run(ctx context.Context, c Config, done func(report.Outcome), warn func(string)) error {
 	pairs, err := c.resolveAll(ctx)
 	if err != nil {
 		return err
@@ -126,17 +155,56 @@ func Run(ctx context.Context, c Config, each func(report.Outcome), warn func(str
 		targets = append(targets, t)
 	}
 	for i, t := range targets {
-		c.logf("Failure %d of %d: %s", i+1, len(targets), t.what)
-		r, err := c.runOne(ctx, t, pairs, warn)
+		o := report.Outcome{What: t.what, Failure: t.failure, Timeout: c.Timeout, Planned: c.Repeat}
+		err := c.repeat(ctx, fmt.Sprintf("Failure %d of %d: %s", i+1, len(targets), t.what), t, pairs, &o, warn)
+		if len(o.Results) > 0 {
+			done(o)
+		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", t.failure, err)
 		}
-		each(report.Outcome{What: t.what, Failure: t.failure, Timeout: c.Timeout, Results: r})
 	}
 	return nil
 }
 
-func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn func(string)) (res []report.Result, err error) {
+func (c Config) repeat(ctx context.Context, title string, t target, pairs []lab.Pair, o *report.Outcome, warn func(string)) error {
+	if c.Repeat > 1 {
+		title += fmt.Sprintf(", %d runs", c.Repeat)
+	}
+	c.logf("%s", title)
+	for n, delay := range delays(c.Repeat, rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))) {
+		if c.Repeat > 1 {
+			c.logf("  run %d of %d: checking for loss, then breaking the %s after a random wait of %s",
+				n+1, c.Repeat, part(t.failure), delay.Round(time.Second))
+		}
+		res, err := c.runOne(ctx, t, pairs, delay, func(w string) {
+			if c.Repeat > 1 {
+				w = fmt.Sprintf("run %d: %s", n+1, w)
+			}
+			warn(w)
+		})
+		if err != nil {
+			return err
+		}
+		used := false
+		var lines []string
+		for i := range res {
+			res[i].Run = n + 1
+			used = used || res[i].Status != report.Inconclusive
+			lines = append(lines, report.RunLine(res[i]))
+		}
+		o.Results = append(o.Results, res...)
+		if c.Repeat > 1 {
+			c.logf("     longest outage: %s", strings.Join(lines, ", "))
+		}
+		if !used && n == 0 {
+			return nil // nothing was broken, and trying again would not change that
+		}
+	}
+	return nil
+}
+
+func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, delay time.Duration, warn func(string)) (res []report.Result, err error) {
 	s := newSession(c)
 	defer s.close()
 	if err := s.capture(ctx, t.watch); err != nil {
@@ -149,7 +217,7 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 	var used []*stream
 	for _, st := range streams {
 		n := st.crossing()
-		c.logf("     test %s: %d of %d flows use this %s", st.pair.Test.Name, n, c.Flows, part(t.failure))
+		c.stepf("     test %s: %d of %d flows use this %s", st.pair.Test.Name, n, c.Flows, part(t.failure))
 		if n > 0 {
 			used = append(used, st)
 		}
@@ -159,6 +227,10 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 			res = append(res, c.result(t, st, report.Inconclusive))
 		}
 		return res, nil
+	}
+
+	if err := s.waitUntil(ctx, probe.Now()+int64(delay)); err != nil {
+		return nil, err
 	}
 
 	// Break it. From here on the lab must be restored on every way out. The
@@ -183,7 +255,7 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 	if t.failure.Node != "" {
 		breaking, restoring = "stopping the node", "starting the node"
 	}
-	c.logf("  2. %s, then waiting for traffic to flow again (at most %s)", breaking, c.Timeout)
+	c.stepf("  2. %s, then waiting for traffic to flow again (at most %s)", breaking, c.Timeout)
 	failStart := probe.Now()
 	if err := t.change.Apply(context.WithoutCancel(ctx)); err != nil {
 		return nil, err
@@ -209,7 +281,7 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, warn fun
 	}
 	failBack := s.recovered(streams, back)
 
-	c.logf("  3. %s, then waiting for traffic to use the %s again (at most %s)", restoring, part(t.failure), c.Timeout)
+	c.stepf("  3. %s, then waiting for traffic to use the %s again (at most %s)", restoring, part(t.failure), c.Timeout)
 	restoreStart := probe.Now()
 	if err := undo(); err != nil {
 		return nil, err
@@ -334,10 +406,10 @@ func (s *session) prepare(ctx context.Context, pairs []lab.Pair, retry bool) ([]
 		}
 		if attempt == 0 {
 			if retry {
-				s.cfg.logf("  1. sending %d flows per test, to check for loss and see which flows use it", s.cfg.Flows)
+				s.cfg.stepf("  1. sending %d flows per test, to check for loss and see which flows use it", s.cfg.Flows)
 			}
 		} else {
-			s.cfg.logf("     no flow of some tests uses it, trying other source ports")
+			s.cfg.stepf("     no flow of some tests uses it, trying other source ports")
 		}
 		if err := s.waitUntil(ctx, measureEnd+int64(settle)); err != nil {
 			return nil, err

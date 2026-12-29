@@ -33,7 +33,7 @@ Examples:
   sudo blip check -t evpn.clab.yml --from host1 --to host2
   sudo blip run -t evpn.clab.yml --from host1 --to host2 --fail-link leaf1:e1-49
   sudo blip run -t evpn.clab.yml --from host1 --to host2 --reboot spine1
-  sudo blip run -t evpn.clab.yml -f tests.yml
+  sudo blip run -t evpn.clab.yml -f tests.yml --repeat 5
 
 Run "blip run -h" for all options.
 
@@ -104,6 +104,7 @@ func test(cmd string, args []string) (int, error) {
 	interval := fs.Duration("interval", 20*time.Millisecond, "time between probes in one flow")
 	var timeout time.Duration
 	var out string
+	repeat := 1
 	if cmd == "run" {
 		fs.Func("fail-link", "silently drop all packets on the link at `node:interface` (repeatable)", func(v string) error {
 			s.Fail = append(s.Fail, spec.Failure{Link: v})
@@ -114,6 +115,7 @@ func test(cmd string, args []string) (int, error) {
 			return nil
 		})
 		fs.DurationVar(&timeout, "timeout", 200*time.Second, "longest wait for traffic to return")
+		fs.IntVar(&repeat, "repeat", 1, "`times` to test each failure; shows the lowest, typical and highest outage")
 		fs.StringVar(&out, "o", "blip-results.json", "results `file`")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -137,6 +139,8 @@ func test(cmd string, args []string) (int, error) {
 		return 0, errors.New("--flows must be between 1 and 4000")
 	case *interval < time.Millisecond || *interval > time.Second:
 		return 0, errors.New("--interval must be between 1ms and 1s")
+	case repeat < 1 || repeat > 100:
+		return 0, errors.New("--repeat must be between 1 and 100")
 	case cmd == "run" && timeout < 10*time.Second:
 		return 0, errors.New("--timeout must be at least 10s, because recovery needs 5s without loss")
 	case os.Geteuid() != 0:
@@ -175,7 +179,7 @@ func test(cmd string, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	cfg := runner.Config{Lab: l, Spec: s, Flows: *flows, Interval: *interval, Timeout: timeout, Log: os.Stderr}
+	cfg := runner.Config{Lab: l, Spec: s, Flows: *flows, Interval: *interval, Timeout: timeout, Repeat: repeat, Log: os.Stderr}
 	if cmd == "check" {
 		c, err := runner.Check(ctx, cfg)
 		if c != nil {
@@ -193,13 +197,18 @@ func test(cmd string, args []string) (int, error) {
 	res := report.File{Version: version, Lab: l.Name, Started: time.Now()}
 	err = runner.Run(ctx, cfg, func(o report.Outcome) {
 		res.Results = append(res.Results, o.Results...)
+		res.Summary = append(res.Summary, report.Summarize(o.Results)...)
 		for _, one := range o.Results {
 			if one.Status == report.Inconclusive {
 				code = exitInconclusive
 			}
 		}
 		if !asJSON {
-			report.RunText(os.Stdout, o)
+			if o.Results[len(o.Results)-1].Run > 1 {
+				report.RepeatText(os.Stdout, o)
+			} else {
+				report.RunText(os.Stdout, o)
+			}
 		}
 	}, func(w string) {
 		res.Warnings = append(res.Warnings, w)

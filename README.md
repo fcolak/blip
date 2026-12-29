@@ -127,6 +127,34 @@ info from state bfd network-instance default
 
 A reboot loses router configuration that was not saved. On SR Linux, run `save startup` first.
 
+### 3. Repeat it
+
+One run can mislead, because the outage depends on when the link breaks. Routers notice a silent failure a fixed time after the last keepalive or BFD packet, and that packet may have come just now or a while ago. `--repeat` runs the same test several times and shows how much the outage varies:
+
+```bash
+sudo ./blip run -t evpn.clab.yml --from host1 --to host2 --fail-link leaf1:e1-49 --repeat 5
+```
+
+```
+Result of 5 runs: all packets dropped on link leaf1:e1-49 - spine1:e1-1
+
+  Test l2
+    8 of 16 flows used this link, and 8 lost traffic when it failed.
+
+    Longest outage of a run:
+                    lowest   typical   highest
+    Link broken     2.32 s   2.96 s    3.02 s
+    Link restored   none     none      none
+
+  "Typical" is the middle value: half of the runs were shorter and half were longer.
+```
+
+How to read it: this was with BFD on. In the luckiest of the five runs traffic was down for 2.32 s, in the unluckiest for 3.02 s. When you compare two designs, compare their typical values, and look at the highest value for the worst case you saw.
+
+Before it breaks the link, each run waits for a random time of up to 30 s. Without that, all runs would break it at about the same point between two BGP keepalives and look more alike than they are. Runs in which traffic did not recover are counted separately and left out of these numbers.
+
+If you press Ctrl+C, `blip` restores the lab and still shows the runs that were finished.
+
 ### Several tests at once
 
 List services and failures in a file, such as [examples/tests.yml](examples/tests.yml). Failures run one after another, and all tests are measured during each:
@@ -153,6 +181,7 @@ sudo ./blip check -t evpn.clab.yml --from host1 --to host2 --output-format json 
 | `--interval` | 20ms | Time between packets in one flow. This is also the accuracy |
 | `--output-format` | text | `text` or `json` |
 | `--timeout` | 200s | `run` only: longest wait for traffic to return |
+| `--repeat` | 1 | `run` only: how often to test each failure |
 | `-o` | `blip-results.json` | `run` only: results file, with details for each flow |
 
 | Exit code | Meaning |

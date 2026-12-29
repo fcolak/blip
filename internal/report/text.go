@@ -98,22 +98,25 @@ func CheckText(w io.Writer, c Check) {
 	fmt.Fprintln(w)
 }
 
-// Outcome is everything about one failure that RunText needs.
+// Outcome is everything about one failure that RunText and RepeatText need.
 type Outcome struct {
 	What    string // such as "link leaf1:e1-49 - spine1:e1-1"
 	Failure spec.Failure
 	Timeout time.Duration
+	Planned int // runs asked for; fewer were done when blip was stopped
 	Results []Result
+}
+
+func (o Outcome) words() (part, broke, restored, title string) {
+	if o.Failure.Node != "" {
+		return "node", "Node stopped", "Node started", o.What + " rebooted"
+	}
+	return "link", "Link broken", "Link restored", "all packets dropped on " + o.What
 }
 
 // RunText explains the results of one failure.
 func RunText(w io.Writer, o Outcome) {
-	part, broke, restored := "link", "Link broken", "Link restored"
-	title := "all packets dropped on " + o.What
-	if o.Failure.Node != "" {
-		part, broke, restored = "node", "Node stopped", "Node started"
-		title = o.What + " rebooted"
-	}
+	part, broke, restored, title := o.words()
 	fmt.Fprintf(w, "\nResult: %s\n", title)
 	for _, r := range o.Results {
 		on, gone := 0, 0
