@@ -1,5 +1,7 @@
 #!/bin/bash
-# bfd.sh on|off: BFD (300 ms x 3) on the underlay links of the EVPN test lab.
+# bfd.sh on|off: BFD on the underlay links of the EVPN test lab. It asks for
+# 300 ms x 3, but the SR Linux 25.10 container never runs BFD faster than 1 s,
+# so a failure is detected after about 3 s without BFD packets.
 # Changes only the running configuration, so a reboot of a node removes it.
 set -e
 declare -A ports=([leaf1]="49 50" [leaf2]="49 50" [spine1]="1 2" [spine2]="1 2")

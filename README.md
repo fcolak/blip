@@ -115,6 +115,16 @@ Other results you may see:
 | `Inconclusive: none of the 16 flows used this link` | Nothing was measured. Pick a link that `blip check` lists |
 | `N of them did not use this link` | The failure also hit flows on other paths, which is worth a closer look |
 
+### BFD in the SR Linux container
+
+The SR Linux 25.10.4 container accepts a BFD interval below 1 s, but still runs BFD at 1 s. With a multiplier of 3, it detects a silent failure 3 s after the last BFD packet, so expect an outage of about 2 to 3 s, whatever shorter interval you set. To see the real interval, look at `active-receive-interval` on the router:
+
+```
+info from state bfd network-instance default
+```
+
+### Saved configuration
+
 A reboot loses router configuration that was not saved. On SR Linux, run `save startup` first.
 
 ### Several tests at once
