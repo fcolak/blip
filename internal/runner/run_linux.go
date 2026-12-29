@@ -68,19 +68,26 @@ func (c Config) target(f spec.Failure, pairs []lab.Pair) (target, error) {
 	for _, p := range pairs {
 		hosts[p.SrcNode], hosts[p.DstNode] = true, true
 	}
-	const noPath = "the test host %s is connected to it and has no other path; multihomed hosts are planned for v0.2"
+	// Without another path there is no failover, only the time until the restore.
+	otherPath := func(what string, broken func(lab.Link) bool) error {
+		for _, p := range pairs {
+			if !c.Lab.Connected(p.SrcNode, p.DstNode, broken, func(n string) bool { return hosts[n] }) {
+				return fmt.Errorf("cannot test %s: %s and %s have no other path, so there is no failover to measure",
+					what, p.SrcNode, p.DstNode)
+			}
+		}
+		return nil
+	}
 	if f.Link != "" {
 		k, err := c.Lab.FindLink(f.Link)
 		if err != nil {
 			return t, err
 		}
-		for _, e := range []lab.End{k.A, k.B} {
-			if hosts[e.Node] {
-				return t, fmt.Errorf("cannot fail link %s: "+noPath, k, e.Node)
-			}
+		t.what = "link " + k.String()
+		if err := otherPath(t.what, func(o lab.Link) bool { return o == k }); err != nil {
+			return t, err
 		}
 		t.watch = []lab.End{k.A}
-		t.what = "link " + k.String()
 		t.change = c.Lab.DropLink(k)
 		if f.Mode == spec.Down {
 			// Watch the end that only loses its carrier and stays enabled.
@@ -105,15 +112,15 @@ func (c Config) target(f spec.Failure, pairs []lab.Pair) (target, error) {
 		if far.Node == n.Name {
 			far = k.B
 		}
-		if hosts[far.Node] {
-			return t, fmt.Errorf("cannot reboot %s: "+noPath, n.Name, far.Node)
-		}
 		if far.Container == "" || far.Node == n.Name {
 			return t, fmt.Errorf("cannot reboot %s: link %s does not lead to another container", n.Name, k)
 		}
 		t.watch = append(t.watch, far)
 	}
 	t.what = "node " + n.Name
+	if err := otherPath(t.what, func(k lab.Link) bool { return k.Has(n.Name) }); err != nil {
+		return t, err
+	}
 	t.change = c.Lab.StopNode(n)
 	return t, nil
 }

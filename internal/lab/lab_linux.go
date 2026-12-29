@@ -214,6 +214,33 @@ func Path(used []Link, from, to string) []string {
 	return path
 }
 
+// Connected tells whether the cabling still joins two nodes when the links for
+// which broken returns true are gone. Traffic cannot pass through a node for
+// which host returns true.
+func (l *Lab) Connected(from, to string, broken func(Link) bool, host func(node string) bool) bool {
+	seen := map[string]bool{from: true}
+	for queue := []string{from}; len(queue) > 0; queue = queue[1:] {
+		at := queue[0]
+		if at == to {
+			return true
+		}
+		if at != from && host(at) {
+			continue
+		}
+		for _, k := range l.LinksOf(at) {
+			next := k.A.Node
+			if next == at {
+				next = k.B.Node
+			}
+			if !broken(k) && !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
 // PID returns the main process of a running container.
 func PID(ctx context.Context, container string) (int, error) {
 	out, err := output(ctx, "docker", "inspect", "-f", "{{.State.Pid}}", container)

@@ -64,7 +64,7 @@ How to read it:
 - **Flows.** `blip` sends 16 streams of small packets, like 16 separate connections. Routers with several equal paths (ECMP) put each flow on one of them, so many flows show all paths.
 - **Paths taken.** Here the routers split the flows evenly: 8 go through spine1 and 8 through spine2. If all flows take one path, the routers do not balance on UDP ports, or there is only one path.
 - **What you can break.** Each line is an option for `blip run`. "8 of 16 flows" means that breaking it should hit those 8 flows, which then have to move to the other spine. The other 8 should not notice.
-- **What is left out.** Links that no flow uses, because breaking them shows nothing. Also the links of the test hosts, such as host1 to leaf1: all traffic needs them and there is no second path, so there is no failover to measure.
+- **What is left out.** Links that no flow uses, because breaking them shows nothing. Also everything that all traffic needs, such as the link from host1 to leaf1 or leaf1 itself: there is no second path, so there is no failover to measure.
 
 ### 2. Break it and measure
 
@@ -180,6 +180,32 @@ The difference between the two is the detection time. The same link in our lab, 
 | `--fail-link`, BFD off (4 runs) | 75.02 s | 78.69 s | 87.44 s |
 
 An outage of 20 ms is a single lost packet at the default interval, so the real time can be shorter. Use a shorter `--interval`, such as 5ms, to measure it more finely. If the lab cannot carry that many packets, `blip` reports loss before it breaks anything.
+
+### Rebooting a leaf
+
+A leaf can only be tested when its host is connected to a second leaf. [examples/multihoming](examples/multihoming) is a small SR Linux lab for that: host1 has one LACP bond to leaf1 and leaf2 (EVPN multihoming, all-active), and host2 is behind leaf3.
+
+```bash
+sudo ./blip run -t multihoming.clab.yml -f tests.yml
+```
+
+```
+Result: node leaf1 rebooted
+
+  Test to-host1
+    Before         8 of 16 flows used this node
+    Node stopped   8 flows lost traffic, the longest outage was 2.42 s
+    Node started   no traffic lost
+
+  Test from-host1
+    Before         8 of 16 flows used this node
+    Node stopped   2 flows lost traffic, the longest outage was 20 ms
+    Node started   8 flows lost traffic, the longest outage was 65.34 s
+```
+
+Test both directions, because they fail in different ways. The long outage here is not from the failure but from the return of the leaf: its port to host1 came up long before its BGP session to the spine, so host1 sent traffic to a leaf that could not forward it yet.
+
+A bond must spread flows by port, or all flows use one link. On Linux that is `xmit_hash_policy layer3+4`.
 
 ### Several tests at once
 

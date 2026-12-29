@@ -1,0 +1,50 @@
+name: blip-mh
+
+# host1 is connected to leaf1 and leaf2 with one LACP bond (EVPN multihoming,
+# all-active). host2 is connected to leaf3 only. Both are in mac-vrf-100.
+#
+#          spine1
+#        /    |   \
+#   leaf1  leaf2  leaf3
+#        \  /       |
+#       host1     host2
+
+# Its own management network. With the default one, removing this lab could also
+# remove the network of another lab that is stopped at the time.
+mgmt:
+  network: blip-mh
+  ipv4-subnet: 172.20.21.0/24
+  ipv6-subnet: 3fff:172:20:21::/64
+
+topology:
+  kinds:
+    nokia_srlinux:
+      image: ghcr.io/nokia/srlinux:25.10
+    linux:
+      image: ghcr.io/srl-labs/network-multitool
+  nodes:
+    spine1: {kind: nokia_srlinux, type: ixr-d3l, startup-config: configs/spine1.cli}
+    leaf1: {kind: nokia_srlinux, type: ixr-d2l, startup-config: configs/leaf1.cli}
+    leaf2: {kind: nokia_srlinux, type: ixr-d2l, startup-config: configs/leaf2.cli}
+    leaf3: {kind: nokia_srlinux, type: ixr-d2l, startup-config: configs/leaf3.cli}
+    host1:
+      kind: linux
+      exec:
+        # layer3+4, so that the bond spreads flows over both links by port
+        - ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4
+        - ip link set eth1 down
+        - ip link set eth2 down
+        - ip link set eth1 master bond0
+        - ip link set eth2 master bond0
+        - ip link set bond0 up
+        - ip addr add 192.168.100.1/24 dev bond0
+    host2:
+      kind: linux
+      exec: [ip addr add 192.168.100.2/24 dev eth1]
+  links:
+    - endpoints: ["leaf1:e1-49", "spine1:e1-1"]
+    - endpoints: ["leaf2:e1-49", "spine1:e1-2"]
+    - endpoints: ["leaf3:e1-49", "spine1:e1-3"]
+    - endpoints: ["host1:eth1", "leaf1:e1-1"]
+    - endpoints: ["host1:eth2", "leaf2:e1-1"]
+    - endpoints: ["host2:eth1", "leaf3:e1-1"]
