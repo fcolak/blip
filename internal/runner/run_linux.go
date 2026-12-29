@@ -82,6 +82,11 @@ func (c Config) target(f spec.Failure, pairs []lab.Pair) (target, error) {
 		t.watch = []lab.End{k.A}
 		t.what = "link " + k.String()
 		t.change = c.Lab.DropLink(k)
+		if f.Mode == spec.Down {
+			// Watch the end that only loses its carrier and stays enabled.
+			t.watch = []lab.End{k.B}
+			t.change = c.Lab.LinkDown(k)
+		}
 		return t, nil
 	}
 	n, ok := c.Lab.Nodes[f.Node]
@@ -252,6 +257,9 @@ func (c Config) runOne(ctx context.Context, t target, pairs []lab.Pair, delay ti
 		}
 	}()
 	breaking, restoring := "dropping all packets on the link", "removing the packet drop"
+	if t.failure.Mode == spec.Down {
+		breaking, restoring = "taking the link down", "bringing the link up"
+	}
 	if t.failure.Node != "" {
 		breaking, restoring = "stopping the node", "starting the node"
 	}

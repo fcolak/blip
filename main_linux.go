@@ -32,6 +32,7 @@ const usage = `blip measures failover time in a containerlab topology.
 Examples:
   sudo blip check -t evpn.clab.yml --from host1 --to host2
   sudo blip run -t evpn.clab.yml --from host1 --to host2 --fail-link leaf1:e1-49
+  sudo blip run -t evpn.clab.yml --from host1 --to host2 --link-down leaf1:e1-49
   sudo blip run -t evpn.clab.yml --from host1 --to host2 --reboot spine1
   sudo blip run -t evpn.clab.yml -f tests.yml --repeat 5
 
@@ -110,6 +111,10 @@ func test(cmd string, args []string) (int, error) {
 			s.Fail = append(s.Fail, spec.Failure{Link: v})
 			return nil
 		})
+		fs.Func("link-down", "take the link at `node:interface` down, so that both routers notice (repeatable)", func(v string) error {
+			s.Fail = append(s.Fail, spec.Failure{Link: v, Mode: spec.Down})
+			return nil
+		})
 		fs.Func("reboot", "stop and start `node` (repeatable)", func(v string) error {
 			s.Fail = append(s.Fail, spec.Failure{Node: v})
 			return nil
@@ -161,7 +166,7 @@ func test(cmd string, args []string) (int, error) {
 		}
 	}
 	if cmd == "run" && len(s.Fail) == 0 {
-		return 0, errors.New("nothing to break: give --fail-link, --reboot, or a fail list in the tests file")
+		return 0, errors.New("nothing to break: give --fail-link, --link-down, --reboot, or a fail list in the tests file")
 	}
 
 	if err := lab.Lock(); err != nil {

@@ -94,6 +94,7 @@ func CheckText(w io.Writer, c Check) {
 			fmt.Fprintf(tw, "    %s\t%s\t%d of %d flows\n", arg, what, o.Flows, len(t.Flows))
 		}
 		tw.Flush()
+		fmt.Fprintf(w, "\n  --fail-link drops packets silently. Use --link-down instead to take the link down,\n  so that both routers notice at once.\n")
 	}
 	fmt.Fprintln(w)
 }
@@ -110,6 +111,9 @@ type Outcome struct {
 func (o Outcome) words() (part, broke, restored, title string) {
 	if o.Failure.Node != "" {
 		return "node", "Node stopped", "Node started", o.What + " rebooted"
+	}
+	if o.Failure.Mode == spec.Down {
+		return "link", "Link down", "Link up again", o.What + " taken down"
 	}
 	return "link", "Link broken", "Link restored", "all packets dropped on " + o.What
 }

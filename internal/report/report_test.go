@@ -69,5 +69,23 @@ Test l2: h1 (10.0.0.1) to h2 (10.0.0.2)
     --fail-link leaf1:e1-49   link leaf1 - spine1   2 of 3 flows
     --reboot spine1           node spine1           2 of 3 flows
 
+  --fail-link drops packets silently. Use --link-down instead to take the link down,
+  so that both routers notice at once.
+
+`)
+}
+
+func TestRunTextLinkDown(t *testing.T) {
+	var b bytes.Buffer
+	RunText(&b, Outcome{What: "link a:e1 - b:e1", Failure: spec.Failure{Link: "a:e1", Mode: spec.Down},
+		Results: []Result{run("l2", 40, 0)}})
+	same(t, b.String(), `
+Result: link a:e1 - b:e1 taken down
+
+  Test l2
+    Before          1 of 2 flows used this link
+    Link down       1 flow lost traffic, the longest outage was 40 ms
+    Link up again   no traffic lost
+
 `)
 }

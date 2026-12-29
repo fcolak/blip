@@ -54,6 +54,9 @@ Test host1-host2: host1 (192.168.100.1) to host2 (192.168.100.2)
     --fail-link leaf2:e1-50   link leaf2 - spine2   8 of 16 flows
     --reboot spine1           node spine1           8 of 16 flows
     --reboot spine2           node spine2           8 of 16 flows
+
+  --fail-link drops packets silently. Use --link-down instead to take the link down,
+  so that both routers notice at once.
 ```
 
 How to read it:
@@ -69,6 +72,12 @@ Silently drop all packets on a link:
 
 ```bash
 sudo ./blip run -t evpn.clab.yml --from host1 --to host2 --fail-link leaf1:e1-49
+```
+
+Take the link down, as if a cable were pulled:
+
+```bash
+sudo ./blip run -t evpn.clab.yml --from host1 --to host2 --link-down leaf1:e1-49
 ```
 
 Or reboot a spine:
@@ -154,6 +163,23 @@ How to read it: this was with BFD on. In the luckiest of the five runs traffic w
 Before it breaks the link, each run waits for a random time of up to 30 s. Without that, all runs would break it at about the same point between two BGP keepalives and look more alike than they are. Runs in which traffic did not recover are counted separately and left out of these numbers.
 
 If you press Ctrl+C, `blip` restores the lab and still shows the runs that were finished.
+
+### Silent failure or link down?
+
+Failover has two parts: the routers must notice the failure, then move traffic to another path. The two link failures let you tell them apart:
+
+- `--link-down`: both routers see the interface go down at once, so nearly all of the outage is moving traffic.
+- `--fail-link`: packets are dropped but the interfaces stay up, so the routers must also notice by themselves, through BFD or the BGP hold timer.
+
+The difference between the two is the detection time. The same link in our lab, tested with `--repeat`:
+
+| Failure | Lowest | Typical | Highest |
+|---|---|---|---|
+| `--link-down` (5 runs) | 20 ms | 20 ms | 20 ms |
+| `--fail-link`, BFD on (5 runs) | 2.32 s | 2.96 s | 3.02 s |
+| `--fail-link`, BFD off (4 runs) | 75.02 s | 78.69 s | 87.44 s |
+
+An outage of 20 ms is a single lost packet at the default interval, so the real time can be shorter. Use a shorter `--interval`, such as 5ms, to measure it more finely. If the lab cannot carry that many packets, `blip` reports loss before it breaks anything.
 
 ### Several tests at once
 

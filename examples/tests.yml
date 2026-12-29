@@ -3,4 +3,5 @@ tests:
   - {name: l3, from: "host3:eth1", to: "host4:eth1"}
 fail:
   - {link: "leaf1:e1-49", mode: silent}
+  - {link: "leaf1:e1-49", mode: down}
   - {node: "spine1", mode: reboot}

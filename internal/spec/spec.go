@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -26,8 +27,9 @@ type Failure struct {
 }
 
 const (
-	Silent = "silent"
-	Reboot = "reboot"
+	Silent = "silent" // link: drop all packets, interfaces stay up
+	Down   = "down"   // link: take the interface down, both routers notice
+	Reboot = "reboot" // node: stop and start it
 )
 
 func (f Failure) String() string {
@@ -82,17 +84,17 @@ func (s *Spec) Validate() error {
 		if (f.Link == "") == (f.Node == "") {
 			return fmt.Errorf("failure %d needs either link or node", i+1)
 		}
-		want := Silent
+		modes := []string{Silent, Down} // the first one is the default
 		if f.Node != "" {
-			want = Reboot
+			modes = []string{Reboot}
 		} else if _, intf := Split(f.Link); intf == "" {
 			return fmt.Errorf("link %q must look like node:interface", f.Link)
 		}
 		if f.Mode == "" {
-			f.Mode = want
+			f.Mode = modes[0]
 		}
-		if f.Mode != want {
-			return fmt.Errorf("failure %d: mode %q is not supported, use %q", i+1, f.Mode, want)
+		if !slices.Contains(modes, f.Mode) {
+			return fmt.Errorf("failure %d: mode %q is not supported, use %s", i+1, f.Mode, strings.Join(modes, " or "))
 		}
 	}
 	return nil

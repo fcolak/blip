@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -25,6 +26,7 @@ type Change struct {
 	Lab      string    `json:"lab"`
 	TopoFile string    `json:"topo_file"`
 	Drop     []End     `json:"drop,omitempty"`   // interfaces that drop all they send
+	Down     *End      `json:"down,omitempty"`   // interface that is taken down
 	Reboot   *Node     `json:"reboot,omitempty"` // node that is stopped
 	Links    []End     `json:"links,omitempty"`  // interfaces of the stopped node
 	Created  time.Time `json:"created"`
@@ -36,12 +38,21 @@ func (c *Change) String() string {
 	if c.Reboot != nil {
 		return "stopped node " + c.Reboot.Name
 	}
+	if c.Down != nil {
+		return "disabled interface " + c.Down.String()
+	}
 	return fmt.Sprintf("packet drop on %s and %s", c.Drop[0], c.Drop[1])
 }
 
 // DropLink plans to silently drop all packets on a link, in both directions.
 func (l *Lab) DropLink(k Link) *Change {
 	return &Change{Lab: l.Name, TopoFile: l.TopoFile, Drop: []End{k.A, k.B}}
+}
+
+// LinkDown plans to take a link down at end A. The other end of a veth link
+// then loses its carrier, so both routers see the link go down.
+func (l *Lab) LinkDown(k Link) *Change {
+	return &Change{Lab: l.Name, TopoFile: l.TopoFile, Down: &k.A}
 }
 
 // StopNode plans to stop a node.
@@ -59,6 +70,26 @@ func (l *Lab) StopNode(n Node) *Change {
 
 // Check looks for reasons not to apply the change.
 func (c *Change) Check(ctx context.Context) error {
+	if c.Down != nil {
+		// Restoring sets the interface up, so it must be up to begin with.
+		pid, err := PID(ctx, c.Down.Container)
+		if err != nil {
+			return err
+		}
+		out, err := netnsOutput(ctx, pid, "ip", "-j", "link", "show", "dev", c.Down.Iface)
+		if err != nil {
+			return err
+		}
+		var links []struct {
+			Flags []string `json:"flags"`
+		}
+		if err := json.Unmarshal(out, &links); err != nil {
+			return err
+		}
+		if len(links) != 1 || !slices.Contains(links[0].Flags, "UP") {
+			return fmt.Errorf("%s is already down", c.Down)
+		}
+	}
 	for _, e := range c.Drop {
 		pid, err := PID(ctx, e.Container)
 		if err != nil {
@@ -84,6 +115,9 @@ func (c *Change) Apply(ctx context.Context) error {
 	if c.Reboot != nil {
 		return c.containerlab(ctx, "stop")
 	}
+	if c.Down != nil {
+		return c.setLink(ctx, "down")
+	}
 	return c.eachDrop(func(e End) error {
 		pid, err := PID(ctx, e.Container)
 		if err != nil {
@@ -98,11 +132,14 @@ func (c *Change) Apply(ctx context.Context) error {
 // change was applied only in part or not at all.
 func (c *Change) Undo(ctx context.Context) error {
 	var err error
-	if c.Reboot != nil {
+	switch {
+	case c.Reboot != nil:
 		if !c.nodeComplete(ctx) {
 			err = c.containerlab(ctx, "start")
 		}
-	} else {
+	case c.Down != nil:
+		err = c.setLink(ctx, "up")
+	default:
 		err = c.eachDrop(func(e End) error {
 			pid, err := PID(ctx, e.Container)
 			if err != nil {
@@ -126,6 +163,15 @@ func (c *Change) Undo(ctx context.Context) error {
 		return err
 	}
 	return nil
+}
+
+func (c *Change) setLink(ctx context.Context, state string) error {
+	pid, err := PID(ctx, c.Down.Container)
+	if err != nil {
+		return err
+	}
+	_, err = netnsOutput(ctx, pid, "ip", "link", "set", "dev", c.Down.Iface, state)
+	return err
 }
 
 // nodeComplete tells whether the node runs with all its links in place.
@@ -209,7 +255,7 @@ func Pending() (*Change, error) {
 		return nil, err
 	}
 	c := &Change{path: path}
-	if err := json.Unmarshal(data, c); err != nil || (c.Reboot == nil && len(c.Drop) != 2) {
+	if err := json.Unmarshal(data, c); err != nil || (c.Reboot == nil && c.Down == nil && len(c.Drop) != 2) {
 		return nil, fmt.Errorf("%s is damaged; check the lab by hand, then delete the file", path)
 	}
 	return c, nil

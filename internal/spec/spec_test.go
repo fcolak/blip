@@ -13,6 +13,7 @@ tests:
 fail:
   - {link: "leaf1:e1-49", mode: silent}
   - {node: spine1}
+  - {link: "leaf1:e1-49", mode: down}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -20,7 +21,7 @@ fail:
 	if s.Tests[1].Name != "host3-host4" {
 		t.Errorf("default name %q", s.Tests[1].Name)
 	}
-	if s.Fail[1].Mode != Reboot || s.Fail[0].String() != "link leaf1:e1-49, silent" {
+	if s.Fail[1].Mode != Reboot || s.Fail[2].Mode != Down || s.Fail[0].String() != "link leaf1:e1-49, silent" {
 		t.Errorf("failures %+v", s.Fail)
 	}
 }
@@ -33,8 +34,9 @@ func TestParseErrors(t *testing.T) {
 		"tests: [{from: a, to: 'a:eth1'}]": "same host",
 		"tests: [{from: a, to: b}, {from: a, to: b}]": "two tests",
 		pair + "fail: [{link: 'x:y', node: x}]":       "either link or node",
+		pair + "fail: [{node: x, mode: down}]":        "use reboot",
 		pair + "fail: [{link: x}]":                    "node:interface",
-		pair + "fail: [{link: 'x:y', mode: down}]":    "not supported",
+		pair + "fail: [{link: 'x:y', mode: flap}]":    "not supported",
 		pair + "fial: []":                             "fial",
 	} {
 		if _, err := Parse([]byte(in)); err == nil || !strings.Contains(err.Error(), want) {
