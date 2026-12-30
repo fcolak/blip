@@ -205,6 +205,21 @@ Result: node leaf1 rebooted
 
 Test both directions, because they fail in different ways. The long outage here is not from the failure but from the return of the leaf: its port to host1 came up long before its BGP session to the spine, so host1 sent traffic to a leaf that could not forward it yet.
 
+SR Linux has a setting for this, `reload-delay`: after a reboot it keeps the port to the host off for a number of seconds. Set it on both leaves, only on the ports to multihomed hosts, and save it so that it survives the reboot:
+
+```
+set / interface ethernet-1/1 ethernet reload-delay 120
+```
+
+Loss from host1 when leaf1 returned, two reboots each:
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Without `reload-delay` | 38.34 s | 50.56 s |
+| With `reload-delay 120` | 20 ms | 20 ms |
+
+It is a fixed time and does not watch BGP, so choose it longer than your leaf needs to get its routes back.
+
 A bond must spread flows by port, or all flows use one link. On Linux that is `xmit_hash_policy layer3+4`.
 
 ### Several tests at once
