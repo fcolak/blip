@@ -1,0 +1,9 @@
+tests:
+  - {name: from-host1, from: host1, to: host2}
+  - {name: from-host2, from: host2, to: host1}
+# One failure at a time: cEOS leaves traffic on the other spine afterwards, so a
+# second failure would find none. Run ./use-spine1.sh before each run.
+fail:
+  - {link: "leaf1:Ethernet2", mode: silent}
+#  - {link: "leaf1:Ethernet2", mode: down}
+#  - {node: spine1, mode: reboot}

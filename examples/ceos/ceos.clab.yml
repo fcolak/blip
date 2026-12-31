@@ -1,0 +1,47 @@
+name: blip-ceos
+
+# Two spines, two leaves, all Arista cEOS. host1 and host2 are in one L2 service
+# (VXLAN 100 with EVPN).
+#
+#            spine1
+#          /        \
+# host1 - leaf1    leaf2 - host2
+#          \        /
+#            spine2
+#
+# The image is not public. Download cEOS-lab from arista.com, which needs a free
+# account, and import it:
+#   docker import cEOS-lab-4.37.1F.tar.xz ceosimage:4.37.1F
+# Each router needs about 1 GB of memory.
+
+# Its own management network. With the default one, removing this lab could also
+# remove the network of another lab that is stopped at the time.
+mgmt:
+  network: blip-ceos
+  ipv4-subnet: 172.20.24.0/24
+  ipv6-subnet: 3fff:172:20:24::/64
+
+topology:
+  kinds:
+    arista_ceos:
+      image: ceosimage:4.37.1F
+    linux:
+      image: ghcr.io/srl-labs/network-multitool
+  nodes:
+    spine1: {kind: arista_ceos, startup-config: configs/spine1.cfg}
+    spine2: {kind: arista_ceos, startup-config: configs/spine2.cfg}
+    leaf1: {kind: arista_ceos, startup-config: configs/leaf1.cfg}
+    leaf2: {kind: arista_ceos, startup-config: configs/leaf2.cfg}
+    host1:
+      kind: linux
+      exec: [ip addr add 192.168.100.1/24 dev eth1]
+    host2:
+      kind: linux
+      exec: [ip addr add 192.168.100.2/24 dev eth1]
+  links:
+    - endpoints: ["leaf1:eth2", "spine1:eth1"]
+    - endpoints: ["leaf1:eth3", "spine2:eth1"]
+    - endpoints: ["leaf2:eth2", "spine1:eth2"]
+    - endpoints: ["leaf2:eth3", "spine2:eth2"]
+    - endpoints: ["host1:eth1", "leaf1:eth1"]
+    - endpoints: ["host2:eth1", "leaf2:eth1"]

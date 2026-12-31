@@ -222,12 +222,13 @@ It is a fixed time and does not watch BGP, so choose it longer than your leaf ne
 
 A bond must spread flows by port, or all flows use one link. On Linux that is `xmit_hash_policy layer3+4`.
 
-### Other vendors: FRR, and SR Linux with FRR
+### Other vendors: FRR and Arista
 
-`blip` works the same with [FRR](https://frrouting.org), an open-source router for Linux. Two example labs have the same shape as the one above, two leaves and two spines:
+`blip` works the same with [FRR](https://frrouting.org), an open-source router for Linux, and with Arista cEOS. Three example labs have the same shape as the one above, two leaves and two spines:
 
 - [examples/frr](examples/frr): all four routers run FRR. An FRR router needs only about 30 MB of memory.
 - [examples/mixed](examples/mixed): leaf1 and spine1 run SR Linux, leaf2 and spine2 run FRR.
+- [examples/ceos](examples/ceos): all four routers run Arista cEOS. See [below](#arista-ceos) for the image and the options to use.
 
 ```bash
 cd examples/frr
@@ -236,19 +237,19 @@ sudo containerlab deploy -t frr.clab.yml
 sudo ../../blip run -t frr.clab.yml -f tests.yml --repeat 5
 ```
 
-How long traffic was down, typical value of 3 to 5 runs (lowest to highest in brackets). SR Linux 25.10.4, FRR 10.7.1:
+How long traffic was down, typical value of 3 to 5 runs (lowest to highest in brackets). SR Linux 25.10.4, FRR 10.7.1, cEOS 4.37.1F:
 
-| Failure | All SR Linux | All FRR | Mixed, link SR Linux - FRR |
-|---|---|---|---|
-| Silent, BFD on | 2.96 s (2.32 to 3.02) | 0.78 s (0.72 to 0.96) | 2.3 s (2.22 to 2.88) |
-| Silent, BFD off | 78.7 s (75 to 87.4) | 19.3 s (4.84 to 77.2), 9 runs | 80.7 s (76.1 to 89.9) |
-| Link down | 20 ms | no loss | 20 ms, and 120 ms from host2 |
+| Failure | All SR Linux | All FRR | Mixed, link SR Linux - FRR | All Arista cEOS |
+|---|---|---|---|---|
+| Silent, BFD on | 2.96 s (2.32 to 3.02) | 0.78 s (0.72 to 0.96) | 2.3 s (2.22 to 2.88) | 0.84 s (0.76 to 0.92) |
+| Silent, BFD off | 78.7 s (75 to 87.4) | 19.3 s (4.84 to 77.2), 9 runs | 80.7 s (76.1 to 89.9) | 79.9 s (69.5 to 89.7) |
+| Link down | 20 ms | no loss | 20 ms, and 120 ms from host2 | 100 ms (80 to 140) |
 
 This is traffic from host1 to host2. In the mixed lab traffic from host2 was measured too, and is named where it differs much.
 
 What the numbers mean:
 
-- **BFD.** All routers were asked for a packet every 300 ms. FRR does that, so it notices a failure about 0.9 s after the last BFD packet. The SR Linux container never goes below 1 s. Between the two, the slower one decides: they agree on 1 s and notice after 3 s. The FRR - FRR link in the mixed lab still took under 1 s.
+- **BFD.** All routers were asked for a packet every 300 ms. FRR and cEOS do that, so they notice a failure about 0.9 s after the last BFD packet. The SR Linux container never goes below 1 s. Between the two, the slower one decides: they agree on 1 s and notice after 3 s. The FRR - FRR link in the mixed lab still took under 1 s.
 - **FRR without BFD.** The outage varies a lot, because Linux itself can be faster than BGP. When a neighbor no longer answers ARP, Linux stops using it if the route has a second next hop. In our 9 runs traffic was back after 5 to 46 s seven times, and after more than 75 s twice. Where there is no second next hop, such as on a spine, only the BGP hold timer helps (62 to 70 s in the mixed lab). Do not count on ARP; use BFD.
 
 #### Outages that only show in one direction
@@ -288,6 +289,29 @@ Typical outage when the spine returns after a reboot, three reboots each:
 In the mixed lab traffic from host1 lost nothing either way, because its leaf runs SR Linux. The all-FRR numbers were measured while another lab was running on the same machine. The route-map did not make the other failures slower: with BFD a silent failure still took about 0.7 to 1 s. The other FRR results above were measured without it.
 
 To balance over both spines, an FRR router needs two Linux settings, which are explained in [frr.clab.yml](examples/frr/frr.clab.yml).
+
+#### Arista cEOS
+
+The image is not public. Download cEOS-lab from [arista.com](https://www.arista.com), which needs a free account, and import it under the name that [ceos.clab.yml](examples/ceos/ceos.clab.yml) uses. Each router needs about 1 GB of memory.
+
+```bash
+docker import cEOS-lab-4.37.1F.tar.xz ceosimage:4.37.1F
+cd examples/ceos
+sudo containerlab deploy -t ceos.clab.yml --max-workers 1
+./bfd.sh on
+./use-spine1.sh
+sudo ../../blip run -t ceos.clab.yml -f tests.yml --flows 4 --timeout 30s
+```
+
+Name a port as the router does, `leaf1:Ethernet2`, or as the topology file does, `leaf1:eth2`.
+
+cEOS forwards packets in software, and differs from the other routers in three ways:
+
+- **It is slow.** On our machine with 2 CPUs, all packets were lost at the default of 16 flows every 20 ms, with two tests at once. With `--flows 4` nothing was lost.
+- **It uses one spine at a time.** BGP has two equal paths, but in this version all tunnel traffic took the same one, even 200 flows with different ports. So a failure on that path hits every flow, and a failure on the other path hits none.
+- **It does not move traffic back.** After a failure, traffic stays on the other spine when the failed part returns. `blip` then waits until the timeout and says that the flows "did not recover", although no packet was lost after the restore. For the same reason, test one failure at a time and without `--repeat`: the next run would find no traffic on the link. Before each run, `./use-spine1.sh` moves traffic back to spine1 by shutting the ports of spine2 for a few seconds. Without BFD, use `--timeout 120s`, because failover alone can take 90 s.
+
+Traffic from host2 was down about as long as in the table: 0.78 s (0.68 to 0.98) with BFD, 67.2 s (66.4 to 88.7) without, and 60 ms (20 to 100) for a link that goes down. When spine1 was rebooted, traffic was down for at most 150 ms when it stopped, and nothing was lost when it returned, in three reboots. That does not show that a returning spine is always safe, because no traffic moved back to it.
 
 ### Several tests at once
 
@@ -338,7 +362,7 @@ A silent link failure drops packets at both ends while the interfaces stay up, s
 
 ## Tests
 
-`go test ./...` covers the calculation, parsing and packet format. The scripts in [test](test) are for a real lab: `compare.py` checks results against packet captures taken at the receivers, and `bfd.sh` turns BFD on and off in the two-spine SR Linux EVPN lab that `blip` is developed with. The FRR and mixed labs in [examples](examples) have their own `bfd.sh`.
+`go test ./...` covers the calculation, parsing and packet format. The scripts in [test](test) are for a real lab: `compare.py` checks results against packet captures taken at the receivers, and `bfd.sh` turns BFD on and off in the two-spine SR Linux EVPN lab that `blip` is developed with. The FRR, mixed and cEOS labs in [examples](examples) have their own `bfd.sh`.
 
 ## Cleanup
 

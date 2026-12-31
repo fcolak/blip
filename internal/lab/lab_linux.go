@@ -149,21 +149,41 @@ func (l *Lab) parse(data []byte) error {
 	return nil
 }
 
-var srlPort = regexp.MustCompile(`^ethernet-(\d+)/(\d+)(?:/(\d+))?$`)
+var (
+	srlPort = regexp.MustCompile(`^ethernet-(\d+)/(\d+)(?:/(\d+))?$`)
+	eosPort = regexp.MustCompile(`(?i)^(?:ethernet|et)(\d+(?:/\d+)*)$`)
+)
+
+// linuxNames returns the names that a router port can have in the topology
+// file, when the user gave the name that the router itself uses.
+func linuxNames(kind, port string) []string {
+	switch {
+	case strings.HasSuffix(kind, "srlinux"):
+		if m := srlPort.FindStringSubmatch(port); m != nil {
+			name := "e" + m[1] + "-" + m[2]
+			if m[3] != "" {
+				name += "-" + m[3]
+			}
+			return []string{name}
+		}
+	case strings.HasSuffix(kind, "ceos"):
+		// Ethernet1/1 is eth1_1, or et1_1 when the lab sets INTFTYPE to et.
+		if m := eosPort.FindStringSubmatch(port); m != nil {
+			n := strings.ReplaceAll(m[1], "/", "_")
+			return []string{"eth" + n, "et" + n}
+		}
+	}
+	return []string{port}
+}
 
 // FindLink finds a link by either of its ends.
 func (l *Lab) FindLink(name string) (Link, error) {
 	node, intf := spec.Split(name)
-	if m := srlPort.FindStringSubmatch(intf); m != nil && strings.HasSuffix(l.Nodes[node].Kind, "srlinux") {
-		intf = "e" + m[1] + "-" + m[2]
-		if m[3] != "" {
-			intf += "-" + m[3]
-		}
-	}
+	names := linuxNames(l.Nodes[node].Kind, intf)
 	var others []string
 	for _, k := range l.Links {
 		for _, e := range []End{k.A, k.B} {
-			if e.Node == node && e.Iface == intf {
+			if e.Node == node && slices.Contains(names, e.Iface) {
 				if k.A.Container == "" || k.B.Container == "" {
 					return k, fmt.Errorf("link %s does not connect two containers", k)
 				}

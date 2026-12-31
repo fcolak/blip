@@ -37,6 +37,24 @@ func TestTopology(t *testing.T) {
 	}
 }
 
+func TestLinuxNames(t *testing.T) {
+	for _, c := range []struct{ kind, port, want string }{
+		{"nokia_srlinux", "ethernet-1/49", "e1-49"},
+		{"nokia_srlinux", "ethernet-1/3/2", "e1-3-2"},
+		{"nokia_srlinux", "e1-49", "e1-49"},
+		{"arista_ceos", "Ethernet1", "eth1 et1"},
+		{"ceos", "Et12", "eth12 et12"},
+		{"arista_ceos", "Ethernet5/2/1", "eth5_2_1 et5_2_1"},
+		{"arista_ceos", "eth1", "eth1"},
+		{"frr", "eth1", "eth1"},
+		{"frr", "Ethernet1", "Ethernet1"},
+	} {
+		if got := strings.Join(linuxNames(c.kind, c.port), " "); got != c.want {
+			t.Errorf("%s %s: got %q, want %q", c.kind, c.port, got, c.want)
+		}
+	}
+}
+
 func TestPickAddress(t *testing.T) {
 	const addrs = `[{"ifname":"lo","addr_info":[{"local":"127.0.0.1","scope":"host"}]},
 	 {"ifname":"eth0","addr_info":[{"local":"172.20.20.7","scope":"global"}]},
