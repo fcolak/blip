@@ -1,0 +1,10 @@
+tests:
+  - {name: from-host1, from: host1, to: host2}
+  - {name: from-host2, from: host2, to: host1}
+fail:
+  - {link: "leaf1:e1-49", mode: silent}
+  - {link: "leaf1:e1-50", mode: silent}
+  - {link: "leaf2:eth3", mode: silent}
+  - {link: "leaf1:e1-50", mode: down}
+  - {node: spine1, mode: reboot}
+  - {node: spine2, mode: reboot}

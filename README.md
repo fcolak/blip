@@ -8,7 +8,7 @@ It compares designs and configs on one machine. It does not predict the failover
 
 - Linux with Docker, containerlab, `iproute2` and `nsenter`, and the `netem` kernel module
 - Root, to enter network namespaces and drop packets
-- Container-based routers. SR Linux is the first one supported; `blip` never logs in to a router
+- Container-based routers. Tested with Nokia SR Linux and FRR; `blip` never logs in to a router
 - IPv4 test hosts, with a route to each other that does not use the management network
 
 ## Build
@@ -222,6 +222,54 @@ It is a fixed time and does not watch BGP, so choose it longer than your leaf ne
 
 A bond must spread flows by port, or all flows use one link. On Linux that is `xmit_hash_policy layer3+4`.
 
+### Other vendors: FRR, and SR Linux with FRR
+
+`blip` works the same with [FRR](https://frrouting.org), an open-source router for Linux. Two example labs have the same shape as the one above, two leaves and two spines:
+
+- [examples/frr](examples/frr): all four routers run FRR. An FRR router needs only about 30 MB of memory.
+- [examples/mixed](examples/mixed): leaf1 and spine1 run SR Linux, leaf2 and spine2 run FRR.
+
+```bash
+cd examples/frr
+sudo containerlab deploy -t frr.clab.yml
+./bfd.sh on
+sudo ../../blip run -t frr.clab.yml -f tests.yml --repeat 5
+```
+
+How long traffic was down, typical value of 3 to 5 runs (lowest to highest in brackets). SR Linux 25.10.4, FRR 10.7.1:
+
+| Failure | All SR Linux | All FRR | Mixed, link SR Linux - FRR |
+|---|---|---|---|
+| Silent, BFD on | 2.96 s (2.32 to 3.02) | 0.78 s (0.72 to 0.96) | 2.3 s (2.22 to 2.88) |
+| Silent, BFD off | 78.7 s (75 to 87.4) | 19.3 s (4.84 to 77.2), 9 runs | 80.7 s (76.1 to 89.9) |
+| Link down | 20 ms | no loss | 20 ms, and 120 ms from host2 |
+
+This is traffic from host1 to host2. In the mixed lab traffic from host2 was measured too, and is named where it differs much.
+
+What the numbers mean:
+
+- **BFD.** All routers were asked for a packet every 300 ms. FRR does that, so it notices a failure about 0.9 s after the last BFD packet. The SR Linux container never goes below 1 s. Between the two, the slower one decides: they agree on 1 s and notice after 3 s. The FRR - FRR link in the mixed lab still took under 1 s.
+- **FRR without BFD.** The outage varies a lot, because Linux itself can be faster than BGP. When a neighbor no longer answers ARP, Linux stops using it if the route has a second next hop. In our 9 runs traffic was back after 5 to 46 s seven times, and after more than 75 s twice. Where there is no second next hop, such as on a spine, only the BGP hold timer helps (62 to 70 s in the mixed lab). Do not count on ARP; use BFD.
+
+Some outages only show in one direction or when a node returns:
+
+| Mixed lab, unless noted | From host1 | From host2 |
+|---|---|---|
+| Link leaf1 - spine1 (both SR Linux) silent, BFD on | 2.5 s | 5.16 s (3.38 to 6.38) |
+| spine1 (SR Linux) returns after a reboot | no loss | 35.1 s |
+| spine2 (FRR) returns after a reboot | no loss | 7.9 s (7.42 to 17.6) |
+| All-FRR lab: spine1 returns after a reboot | 2 s | not measured |
+
+- **SR Linux waits before it passes on bad news.** After spine1 notices the failure, it tells leaf2 only at the next BGP update, which it sends to a neighbor at most every 5 s by default. With `minimum-advertisement-interval 1` on spine1, the 5.16 s became 3.36 s:
+
+  ```
+  set / network-instance default protocols bgp group underlay timers minimum-advertisement-interval 1
+  ```
+
+- **An FRR leaf uses a returning spine too early.** In the all-FRR lab we saw why: leaf1 keeps the old route through spine1 as inactive, and uses it again as soon as the link is up, although BGP is not up yet. Until spine1 has its own routes, it drops the traffic. The mixed lab loses traffic in the same situation, only from host2, whose leaf runs FRR. The cause is probably the same, and an SR Linux spine takes longer to get its routes back. Turning off graceful restart, or `bgp suppress-fib-pending` on the spines, did not help. We have no fix yet.
+
+To balance over both spines, an FRR router needs two Linux settings, which are explained in [frr.clab.yml](examples/frr/frr.clab.yml).
+
 ### Several tests at once
 
 List services and failures in a file, such as [examples/tests.yml](examples/tests.yml). Failures run one after another, and all tests are measured during each:
@@ -269,7 +317,7 @@ A silent link failure drops packets at both ends while the interfaces stay up, s
 
 ## Tests
 
-`go test ./...` covers the calculation, parsing and packet format. The scripts in [test](test) are for a real lab: `compare.py` checks results against packet captures taken at the receivers, and `bfd.sh` turns BFD on and off in the two-spine SR Linux EVPN lab that `blip` is developed with.
+`go test ./...` covers the calculation, parsing and packet format. The scripts in [test](test) are for a real lab: `compare.py` checks results against packet captures taken at the receivers, and `bfd.sh` turns BFD on and off in the two-spine SR Linux EVPN lab that `blip` is developed with. The FRR and mixed labs in [examples](examples) have their own `bfd.sh`.
 
 ## Cleanup
 
