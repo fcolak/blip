@@ -388,8 +388,7 @@ func (st *stream) firstCross(t int64) (first int64, ok bool) {
 func (c Config) result(t target, st *stream, status string) report.Result {
 	r := report.Result{Failure: t.failure, Test: st.pair.Test.Name, Status: status, IntervalMS: *report.MS(c.Interval)}
 	for i, f := range st.flows {
-		_, on := f.FirstCross(0)
-		r.Flows = append(r.Flows, report.Flow{ID: i + 1, SrcPort: st.basePort + i, OnFailedPart: on})
+		r.Flows = append(r.Flows, report.Flow{ID: i + 1, SrcPort: st.basePort + i, OnFailedPart: st.uses(f)})
 	}
 	return r
 }
@@ -400,7 +399,7 @@ func (s *session) prepare(ctx context.Context, pairs []lab.Pair, retry bool) ([]
 	streams := make([]*stream, len(pairs))
 	ports := max(1000, s.cfg.Flows)
 	for attempt := range portAttempts {
-		var measureEnd int64
+		var start int64
 		started := false
 		for i, p := range pairs {
 			if streams[i] != nil {
@@ -414,7 +413,7 @@ func (s *session) prepare(ctx context.Context, pairs []lab.Pair, retry bool) ([]
 				return nil, err
 			}
 			started = true
-			measureEnd = streams[i].start + int64(warmUp+baseline)
+			start = streams[i].start
 		}
 		if !started {
 			break
@@ -426,10 +425,10 @@ func (s *session) prepare(ctx context.Context, pairs []lab.Pair, retry bool) ([]
 		} else {
 			s.cfg.stepf("     no flow of some tests uses it, trying other source ports")
 		}
-		if err := s.waitUntil(ctx, measureEnd+int64(settle)); err != nil {
+		if err := s.awaitWarm(ctx, streams, start); err != nil {
 			return nil, err
 		}
-		if err := s.checkBaseline(streams, measureEnd); err != nil {
+		if err := s.checkBaseline(streams); err != nil {
 			return streams, err // complete, so that check can still show the paths
 		}
 		if !retry {
@@ -439,12 +438,49 @@ func (s *session) prepare(ctx context.Context, pairs []lab.Pair, retry bool) ([]
 	return streams, nil
 }
 
-func (s *session) checkBaseline(streams []*stream, end int64) error {
+// awaitWarm ends the warm-up at the first moment that is followed by a baseline
+// without loss, or gives up after maxWarmUp. It says so when that took longer
+// than usual, because loss that comes and goes can be a fault of the lab.
+func (s *session) awaitWarm(ctx context.Context, streams []*stream, start int64) error {
+	var from int64
+	first := start + int64(warmUp)
+	last := start + int64(maxWarmUp)
+	lost := 0
+	clean, err := s.wait(ctx, last+int64(baseline+settle), func(now int64) bool {
+		from = min(now-int64(baseline+settle), last)
+		if from < first {
+			return false
+		}
+		n := 0
+		for _, st := range streams {
+			m, _ := st.lost(from, from+int64(baseline))
+			n += m
+		}
+		return n == 0
+	})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, st := range streams {
+		st.from = from
+		n, _ := st.lost(first, from)
+		lost += n
+	}
+	if clean && lost > 0 {
+		s.cfg.logf("     note: %d packets were lost or late in the first %s, then none for %s; they are not counted",
+			lost, time.Duration(from-start).Round(100*time.Millisecond), baseline)
+	}
+	return nil
+}
+
+func (s *session) checkBaseline(streams []*stream) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var bad []string
 	for _, st := range streams {
-		n, flows := st.lost(end-int64(baseline), end)
+		n, flows := st.lost(st.from, st.from+int64(baseline))
 		st.baseLost = n
 		if n > 0 {
 			total := s.cfg.Flows * int(baseline/s.cfg.Interval)
@@ -479,7 +515,7 @@ func Check(ctx context.Context, c Config) (*report.Check, error) {
 		}
 		links = append(links, k)
 	}
-	c.logf("Checking lab %s: sending %d flows per test for %s and watching every link. Nothing will be broken.",
+	c.logf("Checking lab %s: sending %d flows per test for at least %s and watching every link. Nothing will be broken.",
 		c.Lab.Name, c.Flows, warmUp+baseline)
 	s := newSession(c)
 	defer s.close()
@@ -508,7 +544,7 @@ func Check(ctx context.Context, c Config) (*report.Check, error) {
 			var used []lab.Link
 			nodesSeen := map[string]bool{}
 			for j, k := range links {
-				if !seen[j] {
+				if at, ok := seen[j]; !ok || at < st.from {
 					continue
 				}
 				used = append(used, k)

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -25,7 +26,9 @@ const (
 
 	settle = 500 * time.Millisecond // how long a probe may take before it counts as lost
 	warmUp = 2 * time.Second        // ARP and MAC learning, not measured
-	poll   = 100 * time.Millisecond
+	// The warm-up goes on while probes are still being lost, but not longer than this.
+	maxWarmUp = 15 * time.Second
+	poll      = 100 * time.Millisecond
 )
 
 // stream is the traffic of one test.
@@ -34,10 +37,11 @@ type stream struct {
 	run      uint32
 	basePort int
 	start    int64 // when probe 0 is due
-	baseLost int   // probes lost before anything was broken
+	from     int64 // when the warm-up was over; 0 while it lasts
+	baseLost int   // probes lost after the warm-up, before anything was broken
 	late     int64 // how far the sender fell behind at worst
 	flows    []*measure.Flow
-	links    []map[int]bool // per flow: captured links it was seen on
+	links    []map[int]int64 // per flow: captured links, and when it was last seen there
 	procs    []*helper
 }
 
@@ -99,8 +103,9 @@ func (s *session) launch(what string, pid int, on func(probe.Record), args ...st
 	go func() {
 		defer close(h.done)
 		isReady := false
+		records := bufio.NewReader(stdout)
 		for {
-			r, err := probe.ReadRecord(stdout)
+			r, err := probe.ReadRecord(records)
 			if err != nil {
 				break
 			}
@@ -153,9 +158,9 @@ func (s *session) capture(ctx context.Context, ends []lab.End) error {
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			if st := s.streams[r.Run]; st != nil && int(r.Flow) < len(st.flows) && st.warm(r.Time) {
+			if st := s.streams[r.Run]; st != nil && int(r.Flow) < len(st.flows) {
 				st.flows[r.Flow].MarkCrossed(r.Time)
-				st.links[r.Flow][idx[r.Iface]] = true
+				st.links[r.Flow][idx[r.Iface]] = r.Time
 			}
 		}, args...)
 		if err != nil {
@@ -171,7 +176,7 @@ func (s *session) startStream(p lab.Pair, index, basePort int) (*stream, error) 
 	st := &stream{pair: p, run: rand.Uint32(), basePort: basePort}
 	for range s.cfg.Flows {
 		st.flows = append(st.flows, &measure.Flow{Interval: int64(s.cfg.Interval)})
-		st.links = append(st.links, map[int]bool{})
+		st.links = append(st.links, map[int]int64{})
 	}
 	s.mu.Lock()
 	s.streams[st.run] = st
@@ -275,10 +280,6 @@ func (s *session) waitUntil(ctx context.Context, t int64) error {
 
 var errInterrupted = errors.New("interrupted")
 
-// warm tells whether the warm-up was over at time t. Before that, switches may
-// flood packets to links that are not on the path.
-func (st *stream) warm(t int64) bool { return st.start != 0 && t >= st.start+int64(warmUp) }
-
 func (st *stream) lost(from, to int64) (probes, flows int) {
 	for _, f := range st.flows {
 		if n := f.Lost(from, to); n > 0 {
@@ -289,9 +290,16 @@ func (st *stream) lost(from, to int64) (probes, flows int) {
 	return probes, flows
 }
 
+// uses tells whether a flow was seen on a captured link after the warm-up.
+// Before that, switches may flood packets to links that are not on its path.
+func (st *stream) uses(f *measure.Flow) bool {
+	_, ok := f.FirstCross(st.from)
+	return ok
+}
+
 func (st *stream) crossing() (n int) {
 	for _, f := range st.flows {
-		if _, ok := f.FirstCross(0); ok {
+		if st.uses(f) {
 			n++
 		}
 	}

@@ -187,13 +187,50 @@ func Capture(ifaces []string) error {
 	return <-errs
 }
 
+// Watching a link must cost little CPU time, because the routers of the lab
+// share the machine. If it is too busy, they forward probes so late that they
+// look lost. So a capture reads packets in batches, and reports each flow at
+// most once per captureEvery: the main process only needs to know which links
+// a flow uses and when it came back to one.
+const (
+	captureBatch = 10 * time.Millisecond
+	captureEvery = 100 * time.Millisecond
+)
+
+// thinner decides which probes a capture reports.
+type thinner map[thinKey]int64
+
+type thinKey struct {
+	run  uint32
+	flow uint16
+}
+
+func (t thinner) report(p Probe, now int64) bool {
+	k := thinKey{p.Run, p.Flow}
+	if last, ok := t[k]; ok && now-last < int64(captureEvery) {
+		return false
+	}
+	t[k] = now
+	return true
+}
+
 func captureLoop(fd, index int, name string, emit func(Probe) error) error {
 	buf := make([]byte, 2048)
+	seen := thinner{}
+	flags := 0
 	for {
-		n, _, err := syscall.Recvfrom(fd, buf, 0)
+		n, _, err := syscall.Recvfrom(fd, buf, flags)
+		if flags != 0 && errors.Is(err, syscall.EAGAIN) {
+			// The batch is done. Let the next one collect in the socket buffer.
+			time.Sleep(captureBatch)
+			flags = 0
+			continue
+		}
+		flags = 0
 		switch {
 		case err == nil:
-			if p, ok := Find(buf[:n]); ok {
+			flags = syscall.MSG_DONTWAIT
+			if p, ok := Find(buf[:n]); ok && seen.report(p, Now()) {
 				if err := emit(p); err != nil {
 					return err
 				}

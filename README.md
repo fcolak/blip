@@ -326,6 +326,8 @@ sudo ./blip check -t evpn.clab.yml --from host1 --to host2 --output-format json 
 
 ## How it measures
 
+- **Warm-up.** `blip` does not count the first 2 s, in which the lab learns the hosts' addresses. If probes are still being lost after that, it waits up to 15 s for 3 s without loss, and prints a note about what it left out. If the loss does not stop, it reports it and breaks nothing.
+- **Lost** also means later than 0.5 s. A machine that is too busy delays probes that long, so close other heavy programs if `blip` reports loss in a healthy lab.
 - **Outage** is the longest run of lost probes in a flow, times the interval.
 - **Failover** is the outage that starts between the failure and the restore. The restore begins once all flows have been loss-free for 5 s.
 - **Recovery** is the outage that starts after the restore. The run ends once probes use the restored part again and have been loss-free for 5 s.
