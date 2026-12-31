@@ -251,22 +251,41 @@ What the numbers mean:
 - **BFD.** All routers were asked for a packet every 300 ms. FRR does that, so it notices a failure about 0.9 s after the last BFD packet. The SR Linux container never goes below 1 s. Between the two, the slower one decides: they agree on 1 s and notice after 3 s. The FRR - FRR link in the mixed lab still took under 1 s.
 - **FRR without BFD.** The outage varies a lot, because Linux itself can be faster than BGP. When a neighbor no longer answers ARP, Linux stops using it if the route has a second next hop. In our 9 runs traffic was back after 5 to 46 s seven times, and after more than 75 s twice. Where there is no second next hop, such as on a spine, only the BGP hold timer helps (62 to 70 s in the mixed lab). Do not count on ARP; use BFD.
 
-Some outages only show in one direction or when a node returns:
+#### Outages that only show in one direction
 
-| Mixed lab, unless noted | From host1 | From host2 |
-|---|---|---|
-| Link leaf1 - spine1 (both SR Linux) silent, BFD on | 2.5 s | 5.16 s (3.38 to 6.38) |
-| spine1 (SR Linux) returns after a reboot | no loss | 35.1 s |
-| spine2 (FRR) returns after a reboot | no loss | 7.9 s (7.42 to 17.6) |
-| All-FRR lab: spine1 returns after a reboot | 2 s | not measured |
+When the link between leaf1 and spine1, both SR Linux, fails silently in the mixed lab with BFD on, traffic from host1 is down for 2.5 s, but traffic from host2 for 5.16 s (3.38 to 6.38).
 
-- **SR Linux waits before it passes on bad news.** After spine1 notices the failure, it tells leaf2 only at the next BGP update, which it sends to a neighbor at most every 5 s by default. With `minimum-advertisement-interval 1` on spine1, the 5.16 s became 3.36 s:
+The reason is that SR Linux waits before it passes on bad news. After spine1 notices the failure, it tells leaf2 only at the next BGP update, which it sends to a neighbor at most every 5 s by default. With this setting on spine1, the 5.16 s became 3.36 s:
 
-  ```
-  set / network-instance default protocols bgp group underlay timers minimum-advertisement-interval 1
-  ```
+```
+set / network-instance default protocols bgp group underlay timers minimum-advertisement-interval 1
+```
 
-- **An FRR leaf uses a returning spine too early.** In the all-FRR lab we saw why: leaf1 keeps the old route through spine1 as inactive, and uses it again as soon as the link is up, although BGP is not up yet. Until spine1 has its own routes, it drops the traffic. The mixed lab loses traffic in the same situation, only from host2, whose leaf runs FRR. The cause is probably the same, and an SR Linux spine takes longer to get its routes back. Turning off graceful restart, or `bgp suppress-fib-pending` on the spines, did not help. We have no fix yet.
+#### Outages when a spine returns
+
+An FRR leaf can send traffic to a returning spine too early. FRR keeps the old pair of paths when a link fails, and uses both again as soon as the link is up, although BGP is not up yet. Until the spine has its own routes, it drops the traffic.
+
+The example labs avoid this. The FRR leaves give all paths the same bandwidth value, so that FRR treats one path and two paths as different, and adds the spine only when BGP says so:
+
+```
+route-map equal-weight permit 10
+ set extcommunity bandwidth 1000
+!
+router bgp 100
+ address-family ipv4 unicast
+  neighbor underlay route-map equal-weight in
+```
+
+Typical outage when the spine returns after a reboot, three reboots each:
+
+| Spine that returns | Traffic | Without the route-map | With it |
+|---|---|---|---|
+| All FRR: spine1 | from host1 | 2.14 s (1.38 to 2.24) | no loss |
+| All FRR: spine1 | from host2 | 3.38 s (2.14 to 3.54) | no loss |
+| Mixed: spine1 (SR Linux) | from host2 | 35.1 s (34.9 to 35.4) | no loss |
+| Mixed: spine2 (FRR) | from host2 | 7.9 s (7.42 to 17.6) | no loss |
+
+In the mixed lab traffic from host1 lost nothing either way, because its leaf runs SR Linux. The all-FRR numbers were measured while another lab was running on the same machine. The route-map did not make the other failures slower: with BFD a silent failure still took about 0.7 to 1 s. The other FRR results above were measured without it.
 
 To balance over both spines, an FRR router needs two Linux settings, which are explained in [frr.clab.yml](examples/frr/frr.clab.yml).
 
