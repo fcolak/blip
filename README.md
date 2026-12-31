@@ -8,8 +8,23 @@ It compares designs and configs on one machine. It does not predict the failover
 
 - Linux with Docker, containerlab, `iproute2` and `nsenter`, and the `netem` kernel module
 - Root, to enter network namespaces and drop packets
-- Container-based routers. Tested with Nokia SR Linux and FRR; `blip` never logs in to a router
+- Container-based routers. See [what is tested](#what-is-tested). `blip` never logs in to a router
 - IPv4 test hosts, with a route to each other that does not use the management network
+
+## What is tested
+
+All in EVPN/VXLAN labs with two spines, on one Linux machine with 2 CPUs. The link failures are on a link between a leaf and a spine.
+
+| Failure | Nokia SR Linux 25.10.4 | FRR 10.7.1 | SR Linux and FRR mixed | Arista cEOS 4.37.1F |
+|---|---|---|---|---|
+| Silent link failure, BFD on | yes | yes | yes | yes |
+| Silent link failure, BFD off | yes | yes | yes | yes |
+| Link down | yes | yes | yes | yes |
+| Spine reboot | yes | yes | yes | yes |
+| Leaf reboot, with a host on two leaves | yes | no | no | no |
+| Lab files | [multihoming](examples/multihoming) | [frr](examples/frr) | [mixed](examples/mixed) | [ceos](examples/ceos) |
+
+The results are under [Silent failure or link down?](#silent-failure-or-link-down), [Rebooting a leaf](#rebooting-a-leaf) and [Other vendors](#other-vendors-frr-and-arista). The SR Linux results in the first four rows are from a two-leaf lab that is not in this repository. Not tested: other vendors, routers that run as virtual machines, and IPv6.
 
 ## Build
 
